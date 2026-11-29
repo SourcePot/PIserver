@@ -1,2 +1,0 @@
-class HardwareError(RuntimeError):
-    pass
