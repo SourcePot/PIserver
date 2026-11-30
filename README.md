@@ -100,6 +100,31 @@ of any externally powered load/driver.
   `STOP`), freezes the waveform. Each channel keeps its last high-side and
   low-side duty cycle, with the dead time.
 
+## Project directory
+
+On the Pi, the project lives in your home directory as
+`/home/<user>/PIserver`. This top-level folder, the one that contains this
+`README.md`, is meant whenever this README says "this directory". It has a
+subfolder that is also called `PIserver`, which holds the Python code; do not
+run the commands in this README from there.
+
+```text
+/home/<user>/PIserver/          ← "this directory": run the commands here
+├── README.md
+├── requirements.txt
+├── piserver.service
+├── .venv/                       ← created during installation
+├── Dashboard/                   ← the dashboard page (index.html)
+├── PIserver/                    ← the Python code (app.py, run.py, …)
+├── RP2040/                      ← the RP2040 firmware (main.py)
+└── tests/
+```
+
+The commands need this folder as the current directory: `requirements.txt`
+is there, `python PIserver/run.py` is a path relative to it, and
+`piserver.service` expects the virtual environment at
+`/home/<user>/PIserver/.venv`.
+
 ## Flash the RP2040
 
 1. Install MicroPython firmware for the RP2040 board.
@@ -111,28 +136,8 @@ of any externally powered load/driver.
 
 ## Install and run the web server
 
-On the Pi, the project lives in your home directory as
-`/home/<user>/PIserver`. This top-level folder, the one that contains this
-`README.md`, is meant whenever this README says "this directory". It has a
-subfolder that is also called `PIserver`, which holds the Python code; do not
-run the commands from there.
-
-```text
-/home/<user>/PIserver/          ← "this directory": run the commands here
-├── README.md
-├── requirements.txt
-├── piserver.service
-├── .venv/                       ← created by the commands below
-├── Dashboard/
-├── PIserver/                    ← the Python code (app.py, run.py, …)
-├── RP2040/
-└── tests/
-```
-
-The commands need this folder as the current directory: `requirements.txt`
-is there, `python PIserver/run.py` is a path relative to it, and
-`piserver.service` expects the virtual environment at
-`/home/<user>/PIserver/.venv`.
+Run these commands from the project directory, `~/PIserver` (see
+[Project directory](#project-directory)):
 
 ```sh
 cd ~/PIserver
