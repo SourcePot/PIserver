@@ -111,9 +111,31 @@ of any externally powered load/driver.
 
 ## Install and run the web server
 
-From this directory:
+On the Pi, the project lives in your home directory as
+`/home/<user>/PIserver`. This top-level folder, the one that contains this
+`README.md`, is meant whenever this README says "this directory". It has a
+subfolder that is also called `PIserver`, which holds the Python code; do not
+run the commands from there.
+
+```text
+/home/<user>/PIserver/          ← "this directory": run the commands here
+├── README.md
+├── requirements.txt
+├── piserver.service
+├── .venv/                       ← created by the commands below
+├── Dashboard/
+├── PIserver/                    ← the Python code (app.py, run.py, …)
+├── RP2040/
+└── tests/
+```
+
+The commands need this folder as the current directory: `requirements.txt`
+is there, `python PIserver/run.py` is a path relative to it, and
+`piserver.service` expects the virtual environment at
+`/home/<user>/PIserver/.venv`.
 
 ```sh
+cd ~/PIserver
 sudo apt install python3-lgpio
 python3 -m venv --system-site-packages .venv
 . .venv/bin/activate
