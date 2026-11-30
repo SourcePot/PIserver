@@ -159,21 +159,93 @@ GPIO pins. Do not run both programs at the same time.
 
 ## Start at boot with systemd
 
-`piserver.service` runs the server as a systemd service. Before installing it,
-edit `User=` to your login name on the Pi, and check that `WorkingDirectory=`
-and `ExecStart=` point to this directory and its `.venv`. The user must be in
-the `gpio` and `dialout` groups.
+`piserver.service` runs the server as a systemd service: it starts at boot,
+restarts after a crash, and logs to the system journal. Set it up on the Pi as
+follows; run all commands from this directory.
+
+1. **Install the server first.** Follow
+   [Install and run the web server](#install-and-run-the-web-server) so that
+   `.venv` exists, and check once that `python PIserver/run.py` works. Then
+   stop it with Ctrl+C: the service and a manually started server cannot run
+   at the same time, because both need port 8000 and the RP2040 serial port.
+
+2. **Give your user access to the hardware.** The service runs as a normal
+   user, which must be in the `gpio` group (GPIO) and the `dialout` group
+   (USB serial port of the RP2040):
+
+   ```sh
+   groups                                   # shows your current groups
+   sudo usermod -aG gpio,dialout "$USER"    # only if one is missing
+   ```
+
+   Log out and back in (or reboot) after `usermod`, so the new groups apply.
+
+3. **Edit `piserver.service`.** Check these lines and adapt them to your Pi:
+
+   | Setting | Set it to | Default in the file |
+   |---|---|---|
+   | `User=` | your login name on the Pi (`whoami` shows it) | `pi` |
+   | `WorkingDirectory=` | this directory (`pwd` shows it) | `/var/www/www-workspace/PIserver` |
+   | `ExecStart=` | the `.venv` Python in this directory, followed by `PIserver/run.py` | `/var/www/www-workspace/PIserver/.venv/bin/python PIserver/run.py` |
+
+   Both paths must be absolute. If the RP2040 is not at `/dev/ttyACM0`, also
+   add a line in the `[Service]` section with its stable path, for example:
+
+   ```ini
+   Environment=PWM_SERIAL_PORT=/dev/serial/by-id/usb-MicroPython_Board_in_FS_mode_xxxxxxxx-if00
+   ```
+
+   (`ls /dev/serial/by-id/` lists the exact name.)
+
+4. **Install and start the service:**
+
+   ```sh
+   sudo install -m 644 piserver.service /etc/systemd/system/piserver.service
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now piserver
+   ```
+
+   `enable` starts the server at every boot; `--now` also starts it right away.
+
+5. **Check that it runs:**
+
+   ```sh
+   systemctl status piserver       # should show "active (running)"
+   journalctl -u piserver -f       # follow the log; Ctrl+C to leave
+   ```
+
+   Then open the dashboard as described above. If the status is `failed`,
+   the last lines of `journalctl -u piserver` show why. Common causes are a
+   wrong path in `WorkingDirectory=` or `ExecStart=`, a missing `.venv`, a
+   wrong `User=`, or port 8000 still used by a manually started server.
+
+Everyday commands:
+
+| Task | Command |
+|---|---|
+| Restart after changing the server code | `sudo systemctl restart piserver` |
+| Stop the server (for example to use Thonny on the serial port) | `sudo systemctl stop piserver` |
+| Start it again | `sudo systemctl start piserver` |
+| Do not start it at boot any more | `sudo systemctl disable --now piserver` |
+| Show the log of the current boot | `journalctl -u piserver -b` |
+
+After editing `piserver.service`, install it again with the `install`
+command from step 4, then run `sudo systemctl daemon-reload` and
+`sudo systemctl restart piserver`. Editing the copy in this directory alone
+changes nothing.
+
+To remove the service completely:
 
 ```sh
-sudo cp piserver.service /etc/systemd/system/
+sudo systemctl disable --now piserver
+sudo rm /etc/systemd/system/piserver.service
 sudo systemctl daemon-reload
-sudo systemctl enable --now piserver
-journalctl -u piserver -f
 ```
 
-The service stops the server with `SIGINT`, so the shutdown cleanup runs: the
-GPIO outputs are switched off and the RP2040 waveform is frozen at its last
-values.
+The service stops the server with `SIGINT`, the same signal as Ctrl+C, so the
+shutdown cleanup runs: the GPIO outputs are switched off and the RP2040
+waveform is frozen at its last values. This also happens when the Pi shuts
+down or reboots.
 
 If the RP2040 is not connected, or the connection is lost (for example when
 the board is unplugged or rebooted), the server keeps running: GPIO keeps
