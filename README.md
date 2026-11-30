@@ -9,15 +9,18 @@ time, and accepts commands from the server over USB serial.
 
 - Each channel has a high-side and a low-side output on the Pico:
 
-  | Channel | High side | Low side | PWM slice |
-  |---|---|---|---|
-  | 0 | GPIO 0 | GPIO 1 | 0 |
-  | 1 | GPIO 2 | GPIO 3 | 1 |
-  | 2 | GPIO 4 | GPIO 5 | 2 |
-  | 3 | GPIO 6 | GPIO 7 | 3 |
+  | Channel | High side | Low side | PWM slice | Phase shift (start pointer) |
+  |---|---|---|---|---|
+  | 0 | GPIO 0 | GPIO 1 | 0 | 0° (0) |
+  | 1 | GPIO 2 | GPIO 3 | 1 | 120° (341) |
+  | 2 | GPIO 4 | GPIO 5 | 2 | 240° (683) |
+  | 3 | GPIO 6 | GPIO 7 | 3 | 90° (256) |
 
   The high side is the slice's output A; the low side is its output B,
   inverted. The two sides of a channel are never on at the same time.
+  The phase shift is relative to channel 0 and is set by the channel's start
+  pointer into the 1024-entry sine table (see [Waveform](#waveform)). 120° and
+  240° are rounded: 341 and 683 steps are exactly 119.88° and 240.12°.
 - The PWM frequency is fixed: it is set only by the `PWM_FREQUENCY` constant
   at the top of `RP2040/main.py` (currently 20 kHz). The dashboard shows it
   but cannot change it. It must be from 20 kHz to 61.03 kHz.
