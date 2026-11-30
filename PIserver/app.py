@@ -1,5 +1,7 @@
 import hmac
+import math
 import secrets
+from pathlib import Path
 
 from flask import Flask, jsonify, render_template, request
 
@@ -10,18 +12,34 @@ from hardware import (
     GpioPwmController,
 )
 from pico import (
-    DEFAULT_PWM_FREQUENCY,
     DEFAULT_TIMER_PERIOD_US,
     MAX_TIMER_PERIOD_US,
     MIN_TIMER_PERIOD_US,
-    PWM_CHANNELS,
-    PWM_FREQUENCY_MAX,
-    PWM_FREQUENCY_MIN,
+    TABLE_SIZE,
 )
+
+# The dashboard page templates live in the Dashboard folder in the project root.
+TEMPLATE_FOLDER = Path(__file__).resolve().parents[1] / "Dashboard"
+
+
+# Decimal places of the motion frequency on the dashboard. Four are enough for
+# every step period from 10 to 1000 us to survive the round trip
+# period -> displayed frequency -> period unchanged.
+MOTION_FREQUENCY_DECIMALS = 4
+
+
+def motion_frequency_hz(period_us):
+    """One full sine cycle per TABLE_SIZE steps of period_us each."""
+    return 1_000_000 / (TABLE_SIZE * period_us)
+
+
+def format_motion_frequency(value, rounding=round):
+    scale = 10 ** MOTION_FREQUENCY_DECIMALS
+    return f"{rounding(value * scale) / scale:.{MOTION_FREQUENCY_DECIMALS}f}"
 
 
 def create_app(hardware=None):
-    app = Flask(__name__)
+    app = Flask(__name__, template_folder=TEMPLATE_FOLDER)
     app.config["CSRF_TOKEN"] = secrets.token_urlsafe(32)
     if hardware is None:
         hardware = GpioPwmController()
@@ -42,18 +60,17 @@ def create_app(hardware=None):
                 csrf_token=app.config["CSRF_TOKEN"],
                 output_pins=OUTPUT_PINS,
                 input_pins=INPUT_PINS,
-                pwm_channels=PWM_CHANNELS,
-                default_frequency_khz=DEFAULT_PWM_FREQUENCY // 1000,
-                min_frequency_khz=PWM_FREQUENCY_MIN // 1000,
-                max_frequency_khz=PWM_FREQUENCY_MAX // 1000,
-                default_motion_frequency=(
-                    f"{1_000_000 / (1024 * DEFAULT_TIMER_PERIOD_US):.2f}"
+                motion_frequency_decimals=MOTION_FREQUENCY_DECIMALS,
+                table_size=TABLE_SIZE,
+                default_motion_frequency=format_motion_frequency(
+                    motion_frequency_hz(DEFAULT_TIMER_PERIOD_US)
                 ),
-                min_motion_frequency=(
-                    f"{1_000_000 / (1024 * MAX_TIMER_PERIOD_US):.2f}"
+                # Rounded outwards so every displayed value is within range.
+                min_motion_frequency=format_motion_frequency(
+                    motion_frequency_hz(MAX_TIMER_PERIOD_US), math.floor
                 ),
-                max_motion_frequency=(
-                    f"{1_000_000 / (1024 * MIN_TIMER_PERIOD_US):.2f}"
+                max_motion_frequency=format_motion_frequency(
+                    motion_frequency_hz(MIN_TIMER_PERIOD_US), math.ceil
                 ),
             )
         )
@@ -80,28 +97,6 @@ def create_app(hardware=None):
             return jsonify(pin=pin, value=body["value"])
         except HardwareError as exc:
             app.logger.exception("GPIO output update failed")
-            return jsonify(error=str(exc)), 503
-
-    @app.post("/api/pwm/frequency")
-    def set_pwm_frequency():
-        body = request.get_json(silent=True)
-        frequency = body.get("frequency_hz") if isinstance(body, dict) else None
-        if (
-            isinstance(frequency, bool)
-            or not isinstance(frequency, int)
-            or not PWM_FREQUENCY_MIN <= frequency <= PWM_FREQUENCY_MAX
-        ):
-            return jsonify(
-                error=(
-                    f"frequency_hz must be an integer from "
-                    f"{PWM_FREQUENCY_MIN} to {PWM_FREQUENCY_MAX}"
-                )
-            ), 400
-        try:
-            app.config["HARDWARE"].set_pwm_frequency(frequency)
-            return jsonify(frequency_hz=frequency)
-        except HardwareError as exc:
-            app.logger.exception("PWM frequency update failed")
             return jsonify(error=str(exc)), 503
 
     @app.post("/api/pwm/settings")
