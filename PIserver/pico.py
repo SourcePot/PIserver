@@ -2,18 +2,23 @@ import json
 import time
 from threading import RLock
 
-from hardware_errors import HardwareError
+from hardware_errors import HardwareError, PicoCommandRejected
 
 
-PWM_CHANNELS = (0, 1, 2)
-PWM_FREQUENCY_MIN = 20_000
-# 125 MHz / 1024: the highest RP2040 PWM frequency with 10-bit resolution.
-PWM_FREQUENCY_MAX = 122_070
-DEFAULT_PWM_FREQUENCY = 40_000
+# The PWM frequency and dead time are set only by PWM_FREQUENCY and
+# DEAD_TIME_NS in RP2040/main.py. The server reads them back from the RP2040
+# and never sets them. Each channel has a high side and a low side output.
+PWM_CHANNELS = (0, 1, 2, 3)
 DEFAULT_PWM_SERIAL_PORT = "/dev/ttyACM0"
 DEFAULT_TIMER_PERIOD_US = 1000
 MIN_TIMER_PERIOD_US = 10
 MAX_TIMER_PERIOD_US = 1000
+# Entries in the RP2040 waveform table: one sine cycle takes this many steps.
+TABLE_SIZE = 1024
+
+
+def _is_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 class PicoPwmController:
@@ -38,6 +43,11 @@ class PicoPwmController:
             try:
                 self.get_state()
                 break
+            except PicoCommandRejected as exc:
+                # The firmware is running but reports an error, for example
+                # an invalid setting in RP2040/main.py. Retrying won't help.
+                self._serial.close()
+                raise HardwareError(f"RP2040 error: {exc.detail}") from exc
             except HardwareError as exc:
                 last_error = exc
                 if attempt < 4:
@@ -64,7 +74,7 @@ class PicoPwmController:
         if not response:
             raise HardwareError("RP2040 did not respond")
         if response.startswith("ERR "):
-            raise HardwareError(f"RP2040 rejected command: {response[4:]}")
+            raise PicoCommandRejected(response[4:])
         return response
 
     def get_state(self):
@@ -78,29 +88,19 @@ class PicoPwmController:
         if not isinstance(channels, list) or len(channels) != len(PWM_CHANNELS):
             raise HardwareError("RP2040 returned an unexpected channel count")
 
-        result = {}
         frequencies = set()
-        for channel, values in zip(PWM_CHANNELS, channels):
-            if not isinstance(values, dict):
-                raise HardwareError("RP2040 returned invalid channel data")
-            frequency = values.get("frequency_hz")
-            duty = values.get("duty_u16")
-            if (
-                isinstance(frequency, bool)
-                or not isinstance(frequency, int)
-                or not PWM_FREQUENCY_MIN <= frequency <= PWM_FREQUENCY_MAX
-                or isinstance(duty, bool)
-                or not isinstance(duty, int)
-                or not 0 <= duty <= 0xFFFF
-            ):
+        for values in channels:
+            frequency = (
+                values.get("frequency_hz") if isinstance(values, dict) else None
+            )
+            if not _is_int(frequency) or frequency <= 0:
                 raise HardwareError("RP2040 returned invalid PWM values")
             frequencies.add(frequency)
-            result[channel] = {
-                "frequency_hz": frequency,
-                "duty_percent": round(duty * 100 / 0xFFFF, 2),
-            }
         if len(frequencies) != 1:
             raise HardwareError("RP2040 returned mismatched PWM frequencies")
+        dead_time_ns = state.get("dead_time_ns")
+        if not _is_int(dead_time_ns) or dead_time_ns < 0:
+            raise HardwareError("RP2040 returned an invalid dead time")
         direction = state.get("direction")
         paused = state.get("paused")
         period_us = state.get("period_us")
@@ -122,7 +122,7 @@ class PicoPwmController:
             or any(
                 isinstance(pointer, bool)
                 or not isinstance(pointer, int)
-                or not 0 <= pointer < 1024
+                or not 0 <= pointer < TABLE_SIZE
                 for pointer in pointers
             )
         ):
@@ -134,25 +134,14 @@ class PicoPwmController:
         ):
             raise HardwareError("RP2040 returned an invalid absolute position")
         return {
-            "channels": result,
             "frequency_hz": frequencies.pop(),
+            "dead_time_ns": dead_time_ns,
             "direction": direction,
             "paused": paused,
             "period_us": period_us,
             "pointers": pointers,
             "absolute_position": absolute_position,
         }
-
-    def set_frequency(self, frequency_hz):
-        if (
-            isinstance(frequency_hz, bool)
-            or not isinstance(frequency_hz, int)
-            or not PWM_FREQUENCY_MIN <= frequency_hz <= PWM_FREQUENCY_MAX
-        ):
-            raise ValueError("PWM frequency is outside the supported range")
-        response = self._exchange(f"FREQ {frequency_hz}")
-        if response != "OK":
-            raise HardwareError("RP2040 returned an unexpected frequency response")
 
     def set_settings(self, direction, paused, period_us):
         if direction not in ("increment", "decrement"):
@@ -175,6 +164,17 @@ class PicoPwmController:
         )
         if response != "OK":
             raise HardwareError("RP2040 returned an unexpected config response")
+
+    def disconnect(self):
+        """Close the serial port without sending STOP.
+
+        Used when the connection is already broken, for example after the
+        RP2040 was unplugged or rebooted.
+        """
+        try:
+            self._serial.close()
+        except OSError:
+            pass
 
     def close(self):
         failure = None
