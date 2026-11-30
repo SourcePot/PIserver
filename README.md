@@ -185,10 +185,13 @@ follows; run all commands from this directory.
    | Setting | Set it to | Default in the file |
    |---|---|---|
    | `User=` | your login name on the Pi (`whoami` shows it) | `pi` |
-   | `WorkingDirectory=` | this directory (`pwd` shows it) | `/var/www/www-workspace/PIserver` |
-   | `ExecStart=` | the `.venv` Python in this directory, followed by `PIserver/run.py` | `/var/www/www-workspace/PIserver/.venv/bin/python PIserver/run.py` |
+   | `WorkingDirectory=` | this directory: `/home/<user>/PIserver` (`pwd` shows it) | `/home/pi/PIserver` |
+   | `ExecStart=` | the `.venv` Python in this directory, followed by `PIserver/run.py` | `/home/pi/PIserver/.venv/bin/python PIserver/run.py` |
 
-   Both paths must be absolute. If the RP2040 is not at `/dev/ttyACM0`, also
+   On the Pi this directory is `PIserver` in the home directory of the user
+   who runs the service, so if your login name is not `pi`, replace `pi` in
+   all three lines. Both paths must be absolute: systemd does not expand
+   `~` or `$HOME` here. If the RP2040 is not at `/dev/ttyACM0`, also
    add a line in the `[Service]` section with its stable path, for example:
 
    ```ini
@@ -196,6 +199,35 @@ follows; run all commands from this directory.
    ```
 
    (`ls /dev/serial/by-id/` lists the exact name.)
+
+   For example, for a user named `alex` with the project in
+   `/home/alex/PIserver` and the RP2040 set by its stable path, the complete
+   file looks like this:
+
+   ```ini
+   [Unit]
+   Description=PIserver GPIO and RP2040 PWM web control
+   After=network-online.target
+   Wants=network-online.target
+
+   [Service]
+   Type=simple
+   User=alex
+   WorkingDirectory=/home/alex/PIserver
+   ExecStart=/home/alex/PIserver/.venv/bin/python PIserver/run.py
+   Environment=PYTHONUNBUFFERED=1
+   Environment=PWM_SERIAL_PORT=/dev/serial/by-id/usb-MicroPython_Board_in_FS_mode_e6614103e7xxxxxx-if00
+   KillSignal=SIGINT
+   TimeoutStopSec=10
+   Restart=on-failure
+   RestartSec=5
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+
+   Only `User=`, the two paths and the optional `PWM_SERIAL_PORT` line differ
+   between Pis; leave the other lines as they are.
 
 4. **Install and start the service:**
 
