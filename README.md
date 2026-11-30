@@ -1,20 +1,54 @@
 # Raspberry Pi GPIO and RP2040 PWM web control
 
 The Flask web server runs on a Raspberry Pi 4 Model B. A Raspberry Pi Pico or
-other RP2040 board connected by USB generates three independent hardware-PWM
-outputs and accepts commands from the server over USB serial.
+other RP2040 board connected by USB generates four hardware-PWM channels,
+each with a complementary high-side and low-side output separated by a dead
+time, and accepts commands from the server over USB serial.
 
 ## Hardware and channels
 
-- RP2040 PWM channels use GPIO 0, GPIO 2, and GPIO 4 on the Pico.
-- These pins use separate PWM slices, configured to the same frequency by one
-  shared setting.
-- All channels share a PWM frequency from 20 kHz to 122 kHz (default 40 kHz).
+- Each channel has a high-side and a low-side output on the Pico:
+
+  | Channel | High side | Low side | PWM slice |
+  |---|---|---|---|
+  | 0 | GPIO 0 | GPIO 1 | 0 |
+  | 1 | GPIO 2 | GPIO 3 | 1 |
+  | 2 | GPIO 4 | GPIO 5 | 2 |
+  | 3 | GPIO 6 | GPIO 7 | 3 |
+
+  The high side is the slice's output A; the low side is its output B,
+  inverted. The two sides of a channel are never on at the same time.
+- The PWM frequency is fixed: it is set only by the `PWM_FREQUENCY` constant
+  at the top of `RP2040/main.py` (currently 20 kHz). The dashboard shows it
+  but cannot change it. It must be from 20 kHz to 61.03 kHz.
+- The dead time is fixed too: it is set only by the `DEAD_TIME_NS` constant
+  at the top of `RP2040/main.py` (currently 1000 ns = 1 µs) and is the same
+  for all four channels. At every switching edge, one side turns off and
+  the other turns on only after the dead time. The resolution is one clock
+  cycle (8 ns); values in between are rounded up, so the dead time is never
+  shorter than `DEAD_TIME_NS` (for example 1003 ns gives 1008 ns). It must be
+  at least `DEAD_TIME_MIN_NS` (100 ns) and less than half the PWM period.
+- To change either constant, edit it and copy `main.py` onto the board again.
+  If a value is invalid, the firmware does not start the PWM: it holds all eight
+  outputs low and answers every server request with an error. The dashboard
+  shows that error as a warning, for example "DEAD_TIME_NS is 50; it must be
+  a whole number of at least 100 ns".
+- If the firmware's command loop ever stops (for example after Ctrl+C in
+  Thonny), the waveform freezes just as with `STOP`. Unexpected errors while
+  handling a command are reported back to the server instead of stopping the
+  firmware.
+- The PWM slices run in phase-correct (centre-aligned) mode: the counter
+  counts up to TOP and back down, which puts the dead time on both edges of
+  every pulse. The firmware programs the RP2040 PWM registers directly,
+  because MicroPython's `PWM` class cannot select this mode. It therefore
+  works on the RP2040 only, not on the RP2350 (Pico 2).
 - The PWM counter runs from the 125 MHz RP2040 system clock, which the
-  firmware sets at startup. Frequency × duty-cycle steps = 125 MHz, so the
-  maximum of 122.07 kHz (125 MHz / 1024) gives exactly 10-bit resolution.
-  Lower frequencies have more counter steps, but the waveform uses 10-bit
-  levels at every frequency.
+  firmware sets at startup. In phase-correct mode, frequency × 2 × duty-cycle
+  steps = 125 MHz, so the highest allowed `PWM_FREQUENCY` of 61.03 kHz
+  (125 MHz / 2048) gives exactly 10-bit resolution. At 20 kHz there are 3125
+  steps; the waveform uses 10-bit levels at every frequency.
+- All four slices start in the same clock cycle, so their PWM periods are
+  aligned.
 - The PWM pins output 3.3V logic only. Use appropriate external drivers for
   motors, relays, LED strips, or other loads; do not drive loads directly from
   the Pico pins.
@@ -31,30 +65,43 @@ of any externally powered load/driver.
 ## Waveform
 
 - The RP2040 holds a 1024-entry table containing exactly one sine cycle. Its
-  values are 10-bit PWM levels (duty = level / 1024) from 21 to 1003, which is
-  2.05–97.95% duty cycle, so the outputs never reach 0% or 100%. At startup the
-  firmware converts each level to the `duty_u16` value that MicroPython turns
-  into exactly that level at 10-bit resolution.
+  values are 10-bit PWM levels (switching point = level / 1024 of the period)
+  from 21 to 1003, which is 2.05–97.95%.
+- The dead time is split evenly around each switching point: the high side
+  stops half a dead time before it, and the low side starts half a dead time
+  after it. So both sides lose duty cycle to the dead time. At 20 kHz, the two
+  1 µs dead times take 4% of each 50 µs period, so high side + low side always
+  add up to 96%. Each side ranges from about 0.03% to 96%.
+- Near the peaks of the sine, the side that is almost off gets very short
+  pulses: at 20 kHz with 1 µs dead time, down to 16–32 ns. Check that your
+  gate drivers handle such short pulses cleanly.
+- At startup the firmware converts each table level to the two compare values
+  of its PWM slice and writes both with a single register write, so the high
+  and low side always update together in the same PWM period.
 - Each channel reads the table through its own pointer. The pointers start at
-  0, 341, and 683, so the three channels are 120° apart.
+  0, 341, 683, and 256: channels 0–2 are 120° apart (three-phase), and
+  channel 3 is 90° (a quarter of the table) after channel 0.
 - A timer steps all pointers together, forward (increment) or backward
   (decrement), wrapping at the end of the table. The step period is 10 µs to
   1 ms (default 1 ms). The dashboard shows it as a motion frequency, one full
-  sine cycle per 1024 steps: 0.98 Hz to 97.66 Hz.
+  sine cycle per 1024 steps: 0.9766 Hz to 97.6563 Hz. It uses four decimal
+  places so every step period survives the round trip unchanged when you
+  click Apply.
 - The steps come from a MicroPython software timer, so short step periods may
   not be reached exactly. Measure the output if the timing matters.
 - A 16-bit absolute position starts at 32768 and advances or decrements with
   each table step, wrapping from 65535 to 0 or from 0 to 65535.
-- When the RP2040 starts, the waveform runs forward at the default settings.
+- When the RP2040 starts, all eight outputs are held low while the PWM is set
+  up, then the waveform runs forward at the default settings.
 - Pausing motion from the dashboard, or stopping the web server (which sends
-  `STOP`), freezes the waveform. Each output stays at its last value within
-  2–98%.
+  `STOP`), freezes the waveform. Each channel keeps its last high-side and
+  low-side duty cycle, with the dead time.
 
 ## Flash the RP2040
 
 1. Install MicroPython firmware for the RP2040 board.
-2. Copy `rp2040/main.py` onto the board as its root-level `main.py` (for example
-   with Thonny), then reboot it. Repeat this whenever `rp2040/main.py`
+2. Copy `RP2040/main.py` onto the board as its root-level `main.py` (for example
+   with Thonny), then reboot it. Repeat this whenever `RP2040/main.py`
    changes; the board keeps running its old copy until then.
 3. Connect the board to the Pi by USB. The server defaults to
    `/dev/ttyACM0`; set `PWM_SERIAL_PORT` if the device appears elsewhere.
@@ -68,7 +115,7 @@ sudo apt install python3-lgpio
 python3 -m venv --system-site-packages .venv
 . .venv/bin/activate
 python -m pip install -r requirements.txt
-python run.py
+python PIserver/run.py
 ```
 
 GPIO Zero uses the system `lgpio` package to access the Pi 4's local
@@ -95,7 +142,7 @@ subnet mask `255.255.255.0`. No gateway or DNS setting is needed for this
 direct connection. Use this example subnet only if it does not conflict with
 another network connected to either computer.
 
-Start the server on the Pi with `python run.py` from this directory. It
+Start the server on the Pi with `python PIserver/run.py` from this directory. It
 listens on all IPv4 network interfaces, including Ethernet. If a firewall is
 enabled on the Pi, allow incoming TCP connections on port `8000` from the
 connected computer.
@@ -125,10 +172,18 @@ The service stops the server with `SIGINT`, so the shutdown cleanup runs: the
 GPIO outputs are switched off and the RP2040 waveform is frozen at its last
 values.
 
-If the RP2040 is not connected when the server starts, the server keeps
-running without PWM and shows a warning on the dashboard. It does not
-reconnect on its own: connect the board, then run
-`sudo systemctl restart piserver`.
+If the RP2040 is not connected, or the connection is lost (for example when
+the board is unplugged or rebooted), the server keeps running: GPIO keeps
+working, and the dashboard shows the PWM controls as unavailable with a
+warning. In the background the server tries to reconnect every 2 seconds, and
+PWM comes back on the dashboard by itself once the board answers again. No
+server restart is needed, for example after copying a new `RP2040/main.py`
+onto the board. Stop the server while you copy the file, though, if your
+tool (such as Thonny) needs exclusive access to the serial port.
+
+The server reconnects to the same serial port path. If the board may appear
+under a different name after a reboot (such as `/dev/ttyACM1`), set
+`PWM_SERIAL_PORT` to its stable `/dev/serial/by-id/...` path instead.
 
 ## Tests
 
